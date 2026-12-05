@@ -7,8 +7,8 @@ DOCS = ROOT / "docs"
 CHROMA_DIR = ROOT / "data" / "chroma"
 EVALS = ROOT / "evals" / "questions.jsonl"
 
-MODEL = "claude-opus-5-5"
-JUDGE_MODEL = "claude-opus-5-5"   # Q5 checks whether the judge can be trusted
+MODEL = "gemini-3.5-flash-lite"
+JUDGE_MODEL = "gemini-3.5-flash-lite"   # Q5 checks whether the judge can be trusted
 EFFORT = "medium"                 # low | medium | high — an experiment knob (Q4), set explicitly
 MAX_TOKENS = 16000
 MAX_AGENT_TURNS = 6               # hard stop for the loop
@@ -19,7 +19,6 @@ PROMPT_VERSION = "v1"             # bump on EVERY prompt or docs change; logged 
 
 # $ per 1M tokens (input, output). Check the pricing page and write the date in the README.
 PRICES = {
-    "claude-opus-5-5": (4.00, 20.00),
-    "claude-sonnet-5-5": (2.00, 10.00),
-    "claude-haiku-5-5": (0.10, 0.50),
+    "gemini-3.5-flash-lite": (0.10, 0.40),
+    "gemini-2.5-pro": (1.25, 10.00),
 }
