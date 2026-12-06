@@ -19,6 +19,10 @@ Schema:
 {schema}
 """
 
+AGENT_SYSTEM = SYSTEM + """
+Use run_sql to check your query and its result before answering. If a query fails, read the error and
+fix it. Finish by calling submit_answer exactly once."""
+
 
 def schema_summary(con) -> str:
     """Compact schema: table(column type, ...). Always included — it's small and every question needs it."""
