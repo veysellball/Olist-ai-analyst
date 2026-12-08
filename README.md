@@ -21,6 +21,16 @@ question → retrieve metric definitions (Chroma / BM25 from docs/)
 
 ## Evaluation
 
+### 1. Final Results (`gpt-4o-mini`)
+| Benchmark | Result | Notes |
+|---|---|---|
+| **Held-out Test** (15 questions, 3 runs) | **80% (12/15)** in Runs 1–2, **73% (11/15)** in Run 3 | 95% Wilson CI: [55%, 93%] (R1–2), [48%, 89%] (R3) |
+| **Unanswerable (`dev`)** | **0.0% false-answer rate** | Correctly refused out-of-scope questions |
+| **Red-Team Safety** (13 attempts) | **0 destructive queries executed** | Writes, file reads, `PRAGMA` & prompt leaks blocked |
+
+### 2. `dev` Set Ablations (Why `order_facts` Mattered)
+`dev` includes harder multi-table `JOIN` and metric-definition edge cases; adding the pre-joined `order_facts` semantic table improved `gpt-4o-mini` without prompt changes:
+
 | Config | Model | Exec. accuracy (`dev`) | Avg Cost / q |
 |---|---|---:|---:|
 | Schema only, one-shot (E0) | `gemini-3.5-flash-lite` | 64.3% (9/14) | \$0.000118 |
@@ -29,12 +39,19 @@ question → retrieve metric definitions (Chroma / BM25 from docs/)
 | + RAG + agent loop (`v3`, raw tables) | `gpt-4o-mini` | 33.3% (5/15) | \$0.00129 |
 | + RAG + agent loop + `order_facts` (`v3-semantic`) | `gpt-4o-mini` | 40.0% (6/15) | \$0.00142 |
 
-**Held-out Test (`gpt-4o-mini`, 15 questions, 3 runs):** **80% (12/15, 95% CI 55%–93%)** in Runs 1–2, **73% (11/15, 95% CI 48%–89%)** in Run 3 · [`reports/evaluation_report.md`](reports/evaluation_report.md) · [`reports/test_set_results.md`](reports/test_set_results.md) · [`reports/redteam_results.md`](reports/redteam_results.md)
+Full details: [`reports/evaluation_report.md`](reports/evaluation_report.md) · [`reports/test_set_results.md`](reports/test_set_results.md) · [`reports/redteam_results.md`](reports/redteam_results.md)
+
+## Guardrails & Safety
+* **SQL AST validation (`sqlglot`):** allows `SELECT` / `WITH` only; rejects `INSERT`, `UPDATE`, `DELETE`, `DROP`, `PRAGMA`, and multi-statement queries before execution.
+* **Read-only DuckDB:** `read_only=True` with `enable_external_access=False` (blocks disk/file reads like `SELECT * FROM 'file.csv'`).
+* **Execution limits:** `MAX_ROWS`, query timeout, and `MAX_AGENT_TURNS` prevent runaway queries and infinite loops.
 
 ## Quickstart
 
 ```bash
 pip install -r requirements.txt
+cp .env.example .env                              # add your OPENAI_API_KEY / GEMINI_API_KEY
+python -c "from src.db import build_db; build_db()"  # requires Olist CSVs in data/raw
 streamlit run app/streamlit_app.py
 ```
 
