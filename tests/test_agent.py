@@ -1,31 +1,35 @@
+import json
 from types import SimpleNamespace as NS
 
 from src.agent import answer_question
 
-USAGE = NS(prompt_token_count=10, candidates_token_count=5)
+USAGE = NS(prompt_tokens=10, completion_tokens=5, prompt_tokens_details=None)
 
 
 def tool_use(id_, name, args):
-    return NS(function_call=NS(id=id_, name=name, args=args), text=None)
+    return NS(id=id_, function=NS(name=name, arguments=json.dumps(args)), _kind="tool")
 
 
 def text_block(text):
-    return NS(function_call=None, text=text)
+    return NS(text=text, _kind="text")
 
 
 class FakeClient:
-    """Replays a scripted list of Gemini-style responses; records what the agent sent."""
+    """Replays a scripted list of OpenAI-style responses; records what the agent sent."""
 
     def __init__(self, scripted_parts):
         self.scripted = list(scripted_parts)
         self.sent = []
-        self.models = self
+        self.chat = NS(completions=self)
 
-    def generate_content(self, **kwargs):
-        self.sent.append(list(kwargs["contents"]))
+    def create(self, **kwargs):
+        self.sent.append(list(kwargs["messages"]))
         parts = self.scripted.pop(0)
-        candidate = NS(content=NS(role="model", parts=parts), finish_reason="STOP")
-        return NS(candidates=[candidate], usage_metadata=USAGE)
+        tool_calls = [p for p in parts if getattr(p, "_kind", None) == "tool"]
+        texts = [p.text for p in parts if getattr(p, "_kind", None) == "text"]
+        msg = NS(role="assistant", content="".join(texts) or None, tool_calls=tool_calls or None)
+        choice = NS(message=msg, finish_reason="stop")
+        return NS(choices=[choice], usage=USAGE)
 
 
 SUBMIT = {
@@ -46,8 +50,9 @@ def test_blocked_query_is_returned_as_error_and_loop_continues(ro_con):
     r = answer_question(client, con, "sys", "How many orders?", tools=[])
     assert r.status == "answered" and r.turns == 2
     assert r.trace[0]["ok"] is False and "BLOCKED" in r.trace[0]["error"]
-    last_user_part = client.sent[1][-1].parts[0]
-    assert "error" in last_user_part.function_response.response
+    last_tool_msg = client.sent[1][-1]
+    assert last_tool_msg["role"] == "tool"
+    assert "error" in json.loads(last_tool_msg["content"])
     assert con.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 3  # data untouched
 
 

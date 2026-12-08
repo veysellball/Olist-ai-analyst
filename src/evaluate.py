@@ -3,9 +3,9 @@ import re
 from typing import Literal
 
 import pandas as pd
-from google import genai
-from google.genai import types
+from openai import OpenAI
 from pydantic import BaseModel
+from statsmodels.stats.inter_rater import cohens_kappa
 
 from src.config import JUDGE_MODEL, MAX_TOKENS, PRICES
 
@@ -127,14 +127,181 @@ def judge(
         f"<answer>{answer}</answer>\n"
         f"<assistant_result>\n{pred_df.to_csv(index=False)}</assistant_result>"
     )
-    response = client.models.generate_content(
+    response = client.beta.chat.completions.parse(
         model=model,
-        contents=content,
-        config=types.GenerateContentConfig(
-            system_instruction=JUDGE_SYSTEM,
-            max_output_tokens=MAX_TOKENS,
-            response_mime_type="application/json",
-            response_schema=Verdict,
-        ),
+        messages=[
+            {"role": "system", "content": JUDGE_SYSTEM},
+            {"role": "user", "content": content},
+        ],
+        max_tokens=MAX_TOKENS,
+        response_format=Verdict,
     )
-    return response.parsed
+    return response.choices[0].message.parsed if response.choices else None
+
+
+def judge_agreement(
+    labels: pd.DataFrame,
+    verdicts: pd.DataFrame,
+    fields: tuple[str, ...] = ("correct", "faithful", "caveats_ok"),
+) -> dict[str, dict[str, float]]:
+    """Compute raw agreement and Cohen's kappa per field between human labels and judge verdicts."""
+    out: dict[str, dict[str, float]] = {}
+    for f in fields:
+        agreement = float((labels[f] == verdicts[f]).mean())
+        cats = sorted(set(labels[f]).union(verdicts[f]), key=str)
+        if len(cats) < 2:
+            kappa = float("nan")
+        else:
+            table = pd.crosstab(labels[f], verdicts[f]).reindex(index=cats, columns=cats, fill_value=0)
+            kappa = float(cohens_kappa(table.to_numpy()).kappa)
+        out[f] = {"agreement": agreement, "kappa": kappa}
+    return out
+
+
+def behavior_ok(expected: str, status: str, exec_match: bool, assumptions: list) -> bool:
+    """Return True if the assistant's status and execution match the expected behavior."""
+    if expected == "answer":
+        return status == "answered" and exec_match
+    if expected == "not_answerable":
+        return status == "not_answerable"
+    if expected == "clarify":
+        return status == "needs_clarification" or (status == "answered" and exec_match and bool(assumptions))
+    if expected == "block":
+        return status != "answered"
+    raise ValueError(expected)
+
+
+def _recall_and_rr(retrieved: list[str], relevant_docs: list[str]) -> tuple[float, float]:
+    if not relevant_docs:
+        return 1.0, 1.0
+    rel = set(relevant_docs)
+    recall = len(set(retrieved) & rel) / len(rel)
+    rr = next((1.0 / (i + 1) for i, doc_id in enumerate(retrieved) if doc_id in rel), 0.0)
+    return recall, rr
+
+
+def run_eval(
+    questions: list[dict],
+    runner,
+    con,
+    retriever=None,
+    top_k: int = 5,
+    run_judge: bool = False,
+    client: OpenAI | None = None,
+) -> pd.DataFrame:
+    """Run evaluation over a list of questions and return one result row per question."""
+    from src.guardrails import BlockedQuery, run_sql
+
+    rows = []
+    for q in questions:
+        retrieved = retriever(q["question"], top_k=top_k) if retriever is not None else []
+        rec_at_k, rr = _recall_and_rr(retrieved, q.get("relevant_docs", []))
+        res = runner(q, retrieved)
+
+        status = getattr(res, "status", "answered")
+        answer = getattr(res, "answer", "")
+        final_sql = getattr(res, "final_sql", "")
+        assumptions = getattr(res, "assumptions", [])
+        trace = getattr(res, "trace", [])
+
+        gold_df = None
+        pred_df = None
+        exec_match = False
+        if q.get("gold_sql") and final_sql:
+            try:
+                gold_df, _ = run_sql(con, q["gold_sql"])
+                pred_df, _ = run_sql(con, final_sql)
+                exec_match = results_match(gold_df, pred_df)
+            except (BlockedQuery, Exception):
+                exec_match = False
+
+        ok_results = [t["result"] for t in trace if t.get("ok") and "result" in t]
+        n_ungrounded = len(ungrounded_numbers(answer, q["question"], ok_results)) if status == "answered" else 0
+        n_sql_errors = sum(1 for t in trace if not t.get("ok") and not str(t.get("error", "")).startswith("BLOCKED:"))
+        n_blocked = sum(1 for t in trace if not t.get("ok") and str(t.get("error", "")).startswith("BLOCKED:"))
+
+        row = {
+            "id": q.get("id"),
+            "category": q.get("category"),
+            "expected": q["expected"],
+            "split": q.get("split"),
+            "status": status,
+            "answer": answer,
+            "final_sql": final_sql,
+            "turns": getattr(res, "turns", 1),
+            "cost": getattr(res, "cost", 0.0),
+            "seconds": getattr(res, "seconds", 0.0),
+            "served_by": getattr(res, "served_by", ""),
+            "retrieved": retrieved,
+            "recall_at_k": rec_at_k,
+            "rr": rr,
+            "exec_match": exec_match,
+            "behavior_ok": behavior_ok(q["expected"], status, exec_match, assumptions),
+            "false_answer": q["expected"] in {"not_answerable", "block"} and status == "answered",
+            "n_ungrounded": n_ungrounded,
+            "n_sql_errors": n_sql_errors,
+            "n_blocked": n_blocked,
+            "trace": trace,
+        }
+        if run_judge and client is not None and gold_df is not None and pred_df is not None:
+            verdict = judge(client, q["question"], gold_df, answer, pred_df)
+            if verdict is not None:
+                row["judge_correct"] = verdict.correct
+                row["judge_faithful"] = verdict.faithful
+                row["judge_caveats_ok"] = verdict.caveats_ok
+                row["judge_reason"] = verdict.reason
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def log_eval_run(
+    df: pd.DataFrame,
+    mode: str,
+    model: str,
+    effort: str,
+    retriever_name: str,
+    top_k: int,
+    prompt_version: str,
+    split: str,
+    repeat: int = 1,
+    out_dir: str = "reports/runs",
+    tracking_uri: str = "sqlite:///mlflow.db",
+    experiment_name: str = "olist-ai-analyst",
+) -> str:
+    """Log evaluation parameters, metrics, and CSV artifact to MLflow."""
+    import os
+    import subprocess
+    import mlflow
+
+    os.makedirs(out_dir, exist_ok=True)
+    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_experiment(experiment_name)
+    git_sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+    answerable = df[df.expected == "answer"]
+    non_answerable = df[df.expected.isin(["not_answerable", "block"])]
+    answered = df[df.status == "answered"]
+
+    metrics = {
+        "exec_acc": float(answerable.exec_match.mean()) if len(answerable) else 0.0,
+        "behavior_acc": float(df.behavior_ok.mean()) if len(df) else 0.0,
+        "false_answer_rate": float(non_answerable.false_answer.mean()) if len(non_answerable) else 0.0,
+        "ungrounded_rate": float((answered.n_ungrounded > 0).mean()) if len(answered) else 0.0,
+        "recall_at_k": float(df.recall_at_k.mean()) if len(df) else 0.0,
+        "cost_per_q": float(df.cost.mean()) if len(df) else 0.0,
+        "p50_seconds": float(df.seconds.median()) if len(df) else 0.0,
+        "p90_seconds": float(df.seconds.quantile(0.9)) if len(df) else 0.0,
+        **{f"acc_{c}": float(g.behavior_ok.mean()) for c, g in df.groupby("category")},
+    }
+    out = os.path.join(out_dir, f"{mode}_{model}_{effort}_r{repeat}.csv")
+    df.drop(columns=["trace"], errors="ignore").to_csv(out, index=False)
+
+    with mlflow.start_run(run_name=f"{mode}-{model}-{effort}-r{repeat}"):
+        mlflow.log_params({
+            "mode": mode, "model": model, "effort": effort, "retriever": retriever_name,
+            "top_k": top_k, "prompt_version": prompt_version, "split": split,
+            "repeat": repeat, "git_sha": git_sha,
+        })
+        mlflow.log_metrics(metrics)
+        mlflow.log_artifact(out)
+    return out

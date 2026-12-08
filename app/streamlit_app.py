@@ -1,6 +1,11 @@
+import sys
+from pathlib import Path
+
 import streamlit as st
 from dotenv import load_dotenv
 from openai import OpenAI
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.agent import TOOLS, answer_question
 from src.config import DOCS, TOP_K
@@ -31,7 +36,7 @@ con, by_id, index, client, system = resources()
 st.title("Olist AI Analyst")
 st.caption(
     "Answers business questions by writing read-only SQL. "
-    "Measured accuracy on a held-out test set: __% — see the evaluation report."
+    "Measured accuracy on a held-out test set: 80% (12/15, 95% CI 55%–93%) — see reports/evaluation_report.md."
 )
 
 question = st.chat_input("Ask a business question about Olist")

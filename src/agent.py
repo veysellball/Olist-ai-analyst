@@ -1,13 +1,50 @@
+import json
 import time
 from dataclasses import dataclass, field
 
 import duckdb
 
-from google.genai import types
-
 from src.config import EFFORT, MAX_AGENT_TURNS, MODEL
 from src.guardrails import BlockedQuery, run_sql
-from src.llm import call_gemini, cost_usd
+from src.llm import call_llm, cost_usd
+
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "run_sql",
+            "description": "Execute a read-only SELECT query against DuckDB.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "sql": {"type": "string", "description": "Read-only DuckDB SELECT query."},
+                },
+                "required": ["sql"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "submit_answer",
+            "description": "Submit the final answer after verifying with SQL.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "enum": ["answered", "not_answerable", "needs_clarification"],
+                    },
+                    "answer": {"type": "string"},
+                    "final_sql": {"type": "string"},
+                    "metrics_used": {"type": "array", "items": {"type": "string"}},
+                    "assumptions": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["status", "answer"],
+            },
+        },
+    },
+]
 
 
 @dataclass
@@ -44,44 +81,45 @@ def execute_tool(con, name: str, args: dict, trace: list) -> tuple[str, bool]:
     return df.to_csv(index=False) + note, False
 
 
-def answer_question(client, con, system: str, first_message: str, tools: list,
+def answer_question(client, con, system: str, first_message: str, tools: list = TOOLS,
                     model: str = MODEL, max_turns: int = MAX_AGENT_TURNS,
                     effort: str = EFFORT) -> AgentResult:
-    messages = [types.Content(role="user", parts=[types.Part.from_text(text=first_message)])]
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": first_message},
+    ]
     result = AgentResult(status="max_turns", served_by=model)
     start = time.perf_counter()
     for turn in range(1, max_turns + 1):
-        response = call_gemini(client, system=system, messages=messages, tools=tools, model=model, effort=effort)
+        response = call_llm(client, messages=messages, tools=tools, model=model, effort=effort)
         result.turns = turn
-        usage_meta = getattr(response, "usage_metadata", None)
-        if usage_meta is not None:
-            result.cost += cost_usd(usage_meta, model)
-        candidate = response.candidates[0] if getattr(response, "candidates", None) else None
-        if candidate is None or str(getattr(candidate, "finish_reason", "")).upper() in ("SAFETY", "RECITATION", "PROHIBITED_CONTENT"):
+        usage = getattr(response, "usage", None)
+        if usage is not None:
+            result.cost += cost_usd(usage, model)
+        choice = response.choices[0] if getattr(response, "choices", None) else None
+        if choice is None or getattr(choice, "finish_reason", None) == "content_filter":
             result.status = "refused"
             break
-        model_content = candidate.content
-        messages.append(model_content)
-        parts = getattr(model_content, "parts", []) or []
-        tool_uses = [p.function_call for p in parts if getattr(p, "function_call", None) is not None]
-        submit = next((fc for fc in tool_uses if fc.name == "submit_answer"), None)
+        msg = choice.message
+        messages.append(msg)
+        tool_calls = getattr(msg, "tool_calls", None) or []
+        submit = next((tc for tc in tool_calls if tc.function.name == "submit_answer"), None)
         if submit:
-            args = dict(submit.args)
+            args = json.loads(submit.function.arguments or "{}")
             result.status = args.get("status", "answered")
             result.answer = args.get("answer", "")
             result.final_sql = args.get("final_sql", "")
             result.metrics_used = args.get("metrics_used", [])
             result.assumptions = args.get("assumptions", [])
             break
-        if not tool_uses:                                 # ended with plain text, no submit
+        if not tool_calls:                                # ended with plain text, no submit
             result.status = "no_submit"
-            result.answer = "".join(p.text for p in parts if getattr(p, "text", None))
+            result.answer = getattr(msg, "content", None) or ""
             break
-        tool_parts = []
-        for fc in tool_uses:                              # all results go back in ONE user message
-            content, is_error = execute_tool(con, fc.name, dict(fc.args), result.trace)
-            payload = {"error": content} if is_error else {"result": content}
-            tool_parts.append(types.Part.from_function_response(name=fc.name, response=payload))
-        messages.append(types.Content(role="user", parts=tool_parts))
+        for tc in tool_calls:
+            args = json.loads(tc.function.arguments or "{}")
+            content, is_error = execute_tool(con, tc.function.name, args, result.trace)
+            payload = json.dumps({"error": content} if is_error else {"result": content})
+            messages.append({"role": "tool", "tool_call_id": tc.id, "content": payload})
     result.seconds = time.perf_counter() - start
     return result

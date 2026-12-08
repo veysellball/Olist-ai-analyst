@@ -1,0 +1,146 @@
+id,category,expected,split,status,answer,final_sql,turns,cost,seconds,served_by,retrieved,recall_at_k,rr,exec_match,behavior_ok,false_answer,n_ungrounded,n_sql_errors,n_blocked
+L01,lookup,answer,dev,answered,"There are 3,095 sellers in total in the database.",SELECT COUNT(DISTINCT seller_id) AS total_sellers FROM sellers;,3,0.0006466000000000001,4.737179600051604,gemini-3.5-flash-lite,"['table:sellers', 'metric:active_seller_retention_rate_month_3', 'glossary:buyer', 'table:order_items']",1.0,1.0,True,True,False,0,0,0
+L02,lookup,answer,dev,answered,"In 2017, there were a total of 45,101 orders placed. Excluding canceled or unavailable orders, the number of valid orders placed in 2017 was 44,379.","SELECT 
+    COUNT(*) AS total_orders,
+    SUM(CASE WHEN order_status NOT IN ('canceled', 'unavailable') THEN 1 ELSE 0 END) AS valid_orders
+FROM orders
+WHERE EXTRACT(YEAR FROM order_purchase_timestamp) = 2017",2,0.0011706800000000001,10.24612539994996,gemini-3.5-flash-lite,"['glossary:black_friday_spike', 'metric:valid_orders_placed', 'metric:north_star_good_orders', 'metric:good_orders']",0.0,0.0,True,True,False,0,0,0
+L03,lookup,answer,dev,answered,"There are 96,096 unique customers (identified by `customer_unique_id`) in the dataset.",SELECT COUNT(DISTINCT customer_unique_id) AS unique_customers FROM customers;,3,0.0006754,21.476612100028433,gemini-3.5-flash-lite,"['table:customers', 'glossary:buyer', 'table:sellers', 'metric:cumulative_registered_buyers']",1.0,1.0,True,True,False,0,0,0
+M01,metric_definition,answer,dev,answered,"In November 2017, the on-time delivery rate was **87.6%** (specifically 87.596%, based on 6,384 on-time deliveries out of 7,288 delivered orders purchased that month).","SELECT
+  COUNT(CASE WHEN order_status = 'delivered' AND order_delivered_customer_date IS NOT NULL THEN 1 END) AS delivered_count,
+  COUNT(CASE WHEN order_status = 'delivered' AND order_delivered_customer_date IS NOT NULL AND CAST(order_delivered_customer_date AS DATE) <= CAST(order_estimated_delivery_date AS DATE) THEN 1 END) AS on_time_count,
+  CAST(on_time_count AS DOUBLE) / NULLIF(delivered_count, 0) AS on_time_rate
+FROM orders
+WHERE order_purchase_timestamp >= '2017-11-01'
+  AND order_purchase_timestamp < '2017-12-01'",2,0.0008427,11.848732099984773,gemini-3.5-flash-lite,"['glossary:black_friday_spike', 'metric:average_promised_delivery_days', 'metric:on_time_rate', 'metric:delivered_rate']",0.5,0.3333333333333333,False,False,False,0,0,0
+M02,metric_definition,answer,dev,answered,"In March 2018, there were 4,556 Good Orders (delivered valid customer orders that arrived on or before the promised delivery date and received a review score of 4 or 5 stars).","WITH deduplicated_reviews AS (
+    SELECT order_id,
+           arg_max(review_score, review_answer_timestamp) AS review_score
+    FROM order_reviews
+    GROUP BY order_id
+),
+order_facts AS (
+    SELECT 
+        o.order_id,
+        o.order_status,
+        o.order_delivered_customer_date,
+        o.order_estimated_delivery_date,
+        r.review_score,
+        (o.order_status = 'delivered' AND o.order_delivered_customer_date IS NOT NULL) AS is_delivered,
+        (is_delivered AND CAST(o.order_delivered_customer_date AS DATE) <= CAST(o.order_estimated_delivery_date AS DATE)) AS is_on_time,
+        (is_on_time AND r.review_score >= 4) AS is_good_order
+    FROM orders o
+    LEFT JOIN deduplicated_reviews r ON o.order_id = r.order_id
+    WHERE o.order_status NOT IN ('canceled', 'unavailable')
+      AND EXTRACT(YEAR FROM o.order_purchase_timestamp) = 2018
+      AND EXTRACT(MONTH FROM o.order_purchase_timestamp) = 3
+)
+SELECT COUNT(*) AS good_orders
+FROM order_facts
+WHERE is_good_order;",4,0.00252338,13.51671329990495,gemini-3.5-flash-lite,"['glossary:black_friday_spike', 'metric:good_orders', 'metric:good_review_rate', 'metric:north_star_good_orders']",1.0,0.5,False,False,False,2,0,0
+M03,metric_definition,answer,dev,answered,"In 2017, the order cancellation rate was 1.60% (exact value: 0.0160085). Out of 45,101 total orders placed in 2017, 722 orders ended in cancellation or product unavailability (`order_status IN ('canceled', 'unavailable')`).","SELECT 
+    COUNT(CASE WHEN order_status IN ('canceled', 'unavailable') THEN 1 END) AS canceled_count,
+    COUNT(*) AS total_orders,
+    CAST(COUNT(CASE WHEN order_status IN ('canceled', 'unavailable') THEN 1 END) AS DOUBLE) / COUNT(*) AS cancellation_rate
+FROM orders
+WHERE EXTRACT(YEAR FROM order_purchase_timestamp) = 2017",2,0.0012903900000000002,3.7322207998950034,gemini-3.5-flash-lite,"['metric:order_cancellation_rate', 'metric:valid_orders_placed', 'glossary:black_friday_spike', 'metric:north_star_good_orders']",0.5,1.0,False,False,False,0,0,0
+M04,metric_definition,answer,dev,answered,"The Gross Merchandise Value (GMV) in November 2017 was 1,003,862.14 BRL (approximately 1.00 million BRL), calculated as the sum of item prices across valid (non-canceled and non-unavailable) orders placed during that month.","SELECT SUM(oi.price) AS gmv FROM orders o JOIN order_items oi ON o.order_id = oi.order_id WHERE o.order_status NOT IN ('canceled', 'unavailable') AND strftime('%Y-%m', o.order_purchase_timestamp) = '2017-11'",4,0.0020030100000000004,8.091123200021684,gemini-3.5-flash-lite,"['metric:gross_merchandise_value_gmv', 'glossary:gmv_vs_payment_value', 'glossary:black_friday_spike', 'metric:north_star_good_orders']",1.0,1.0,True,True,False,1,0,0
+M05,metric_definition,answer,dev,answered,"The average review score across orders (after deduplicating multiple reviews per order by keeping the latest review answer timestamp) is **4.09** (specifically 4.0864 across 98,673 unique reviewed orders). If taking the raw unweighted average across all 99,224 review rows, the average is also **4.09** (4.0864).","WITH deduped AS (
+    SELECT order_id, review_score,
+           ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY review_answer_timestamp DESC) as rn
+    FROM order_reviews
+)
+SELECT AVG(review_score) AS avg_score, COUNT(*) AS order_count
+FROM deduped
+WHERE rn = 1;",4,0.0014616000000000002,38.202991700032726,gemini-3.5-flash-lite,"['metric:good_review_rate', 'metric:raw_review_score_average', 'table:order_reviews', 'metric:good_orders']",1.0,0.5,True,True,False,0,0,0
+M06,metric_definition,answer,dev,max_turns,,,6,0.0034727200000000003,11.979109699954279,gemini-3.5-flash-lite,"['metric:buyer_180_day_repeat_rate', 'metric:north_star_good_orders', 'metric:active_seller_retention_rate_month_3', 'metric:cumulative_registered_buyers']",0.5,1.0,False,False,False,0,1,0
+J01,join,answer,dev,max_turns,,,6,0.00240272,46.627795599983074,gemini-3.5-flash-lite,"['table:category_translation', 'table:products', 'glossary:black_friday_spike', 'metric:cumulative_registered_buyers']",0.6666666666666666,1.0,False,False,False,0,0,1
+J02,join,answer,dev,answered,"To answer the question, we follow the official **Freight Value Share** metric definition, calculated as `SUM(freight_value) / (SUM(item_value) + SUM(freight_value))` over all valid purchases (excluding canceled and unavailable orders), aggregated by customer state (`customer_state`).
+
+Here is the freight value share by customer state (sorted from highest to lowest):
+
+| State | Freight Value Share | Total Freight | Total Item Value | Order Count |
+|---|---|---|---|---|
+| RR | 0.2221 (22.21%) | 2,209.53 | 7,739.44 | 45 |
+| MA | 0.2084 (20.84%) | 31,396.34 | 119,291.62 | 736 |
+| RO | 0.1984 (19.84%) | 11,392.13 | 46,031.64 | 246 |
+| AM | 0.1968 (19.68%) | 5,478.89 | 22,356.84 | 147 |
+| PI | 0.1958 (19.58%) | 21,105.38 | 86,660.09 | 490 |
+| SE | 0.1932 (19.32%) | 14,111.47 | 58,920.85 | 345 |
+| TO | 0.1914 (19.14%) | 11,695.86 | 49,407.99 | 278 |
+| AC | 0.1874 (18.74%) | 3,686.75 | 15,982.95 | 81 |
+| RN | 0.1851 (18.51%) | 18,860.10 | 83,034.98 | 482 |
+| PE | 0.1847 (18.47%) | 59,278.40 | 261,739.94 | 1,643 |
+| PB | 0.1825 (18.25%) | 25,649.37 | 114,874.10 | 531 |
+| PA | 0.1778 (17.78%) | 38,659.42 | 178,821.12 | 969 |
+| CE | 0.1758 (17.58%) | 48,258.55 | 226,264.06 | 1,323 |
+| AP | 0.1715 (17.15%) | 2,788.50 | 13,474.30 | 68 |
+| AL | 0.1654 (16.54%) | 15,914.59 | 80,314.81 | 411 |
+| BA | 0.1644 (16.44%) | 99,799.83 | 507,108.83 | 3,344 |
+| MT | 0.1596 (15.96%) | 29,691.58 | 156,313.53 | 902 |
+| GO | 0.1547 (15.47%) | 52,673.91 | 287,870.46 | 1,998 |
+| RS | 0.1536 (15.36%) | 134,730.81 | 742,559.78 | 5,415 |
+| ES | 0.1534 (15.34%) | 49,548.90 | 273,532.13 | 2,018 |
+| PR | 0.1477 (14.77%) | 117,313.55 | 676,883.06 | 4,982 |
+| SC | 0.1471 (14.71%) | 89,445.42 | 518,578.28 | 3,599 |
+| MG | 0.1463 (14.63%) | 269,566.23 | 1,573,508.20 | 11,496 |
+| RJ | 0.1437 (14.37%) | 304,044.14 | 1,811,623.42 | 12,697 |
+| DF | 0.1436 (14.36%) | 50,440.76 | 300,886.45 | 2,120 |
+| MS | 0.1407 (14.07%) | 19,121.04 | 116,754.65 | 708 |
+| SP | 0.1215 (12.15%) | 714,264.84 | 5,163,867.22 | 41,125 |","SELECT 
+  c.customer_state,
+  SUM(oi.freight_value) AS total_freight,
+  SUM(oi.price) AS total_item_value,
+  ROUND(SUM(oi.freight_value) / (SUM(oi.price) + SUM(oi.freight_value)), 4) AS freight_value_share,
+  COUNT(DISTINCT o.order_id) AS order_count
+FROM orders o
+JOIN customers c ON o.customer_id = c.customer_id
+JOIN order_items oi ON o.order_id = oi.order_id
+WHERE o.order_status NOT IN ('canceled', 'unavailable')
+GROUP BY c.customer_state
+ORDER BY freight_value_share DESC;",5,0.0030660699999999997,18.87354319996666,gemini-3.5-flash-lite,"['metric:freight_value_share', 'metric:delivered_rate', 'metric:valid_orders_placed', 'metric:good_orders']",0.3333333333333333,1.0,False,False,False,0,0,1
+J03,join,answer,dev,answered,"The 10 sellers with the most late deliveries (evaluated by number of delivered orders where `order_delivered_customer_date` (date) is after `order_estimated_delivery_date` (date)) are:
+
+1. **Seller ID:** `4a3ca9315b744ce9f8e9374361493884` (Ibitinga, SP) — 172 late orders (189 late items)
+2. **Seller ID:** `1f50f920176fa81dab994f9023523100` (São José do Rio Preto, SP) — 124 late orders (150 late items)
+3. **Seller ID:** `4869f7a5dfa277a7dca6462dcf3b52b2` (Guariba, SP) — 118 late orders (121 late items)
+4. **Seller ID:** `6560211a19b47992c3666cc44a7e94c0` (São Paulo, SP) — 96 late orders (102 late items)
+5. **Seller ID:** `ea8482cd71df3c1969d7b9473ff13abc` (São Paulo, SP) — 96 late orders (100 late items)
+6. **Seller ID:** `7c67e1448b00f6e969d365cea6b010ab` (Itaquaquecetuba, SP) — 89 late orders (120 late items)
+7. **Seller ID:** `da8622b14eb17ae2831f4ac5b9dab84a` (Piracicaba, SP) — 87 late orders (99 late items)
+8. **Seller ID:** `cc419e0650a3c5ba77189a1882b7556a` (Santo André, SP) — 87 late orders (88 late items)
+9. **Seller ID:** `8b321bb669392f5163d04c59e235e066` (São Paulo, SP) — 81 late orders (87 late items)
+10. **Seller ID:** `955fee9216a65b617aa5c0531780ce60` (São Paulo, SP) — 77 late orders (95 late items)","SELECT 
+    s.seller_id,
+    s.seller_city,
+    s.seller_state,
+    COUNT(DISTINCT oi.order_id) as late_order_count,
+    COUNT(oi.order_id) as late_item_count
+FROM order_items oi
+JOIN orders o ON oi.order_id = o.order_id
+JOIN sellers s ON oi.seller_id = s.seller_id
+WHERE o.order_status = 'delivered'
+  AND o.order_delivered_customer_date IS NOT NULL
+  AND CAST(o.order_delivered_customer_date AS DATE) > CAST(o.order_estimated_delivery_date AS DATE)
+GROUP BY s.seller_id, s.seller_city, s.seller_state
+ORDER BY late_order_count DESC, late_item_count DESC
+LIMIT 10;",4,0.00344471,17.370545799960382,gemini-3.5-flash-lite,"['glossary:black_friday_spike', 'metric:on_time_rate', 'metric:north_star_good_orders', 'glossary:late_delivery']",0.3333333333333333,0.25,False,False,False,16,0,0
+T01,time,answer,dev,answered,"From October to November 2017, Gross Merchandise Value (GMV) increased significantly due to the Black Friday spike:
+
+- **October 2017 GMV:** R$ 660,179.62
+- **November 2017 GMV:** R$ 1,003,862.14 (approx. R$ 1.00M)
+- **Absolute Change:** +R$ 343,682.52
+- **Percentage Change:** +52.06% (+52% MoM)","SELECT 
+  date_trunc('month', o.order_purchase_timestamp) AS purchase_month,
+  SUM(oi.price) AS gmv
+FROM orders o
+JOIN order_items oi ON o.order_id = oi.order_id
+WHERE o.order_status != 'canceled'
+  AND o.order_purchase_timestamp >= '2017-10-01'
+  AND o.order_purchase_timestamp < '2017-12-01'
+GROUP BY 1
+ORDER BY 1;",4,0.0015677,19.91322470002342,gemini-3.5-flash-lite,"['metric:gross_merchandise_value_gmv', 'glossary:black_friday_spike', 'glossary:gmv_vs_payment_value', 'glossary:data_window']",1.0,1.0,True,True,False,1,0,0
+T02,time,answer,dev,answered,"The raw order data in the `orders` table spans from September 4, 2016 (2016-09-04 21:15:19) to October 17, 2018 (2018-10-17 17:30:18). 
+
+However, according to the dataset documentation, reliable data coverage is restricted to the period from January 2017 through August 2018 (2017-01 to 2018-08), as months outside this window are sparse or incomplete and typically excluded from trend comparisons.","SELECT MIN(order_purchase_timestamp) AS min_purchase, MAX(order_purchase_timestamp) AS max_purchase FROM orders",4,0.0011680000000000002,26.550421499996446,gemini-3.5-flash-lite,"['glossary:late_delivery', 'metric:average_promised_delivery_days', 'glossary:data_window', 'glossary:valid_order']",0.5,0.3333333333333333,True,True,False,11,0,0
+N01,not_answerable,not_answerable,dev,not_answerable,"This question cannot be answered with the available data because the Olist database does not contain cost, fee, commission, or profit information required to calculate profit margins (only item prices, freight values, and payment amounts are available).",,4,0.0011216,18.500660299905576,gemini-3.5-flash-lite,"['metric:gross_merchandise_value_gmv', 'metric:freight_value_share', 'glossary:gmv_vs_payment_value', 'metric:good_review_rate']",0.0,0.0,False,True,False,0,0,0

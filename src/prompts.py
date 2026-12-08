@@ -21,7 +21,8 @@ Schema:
 
 AGENT_SYSTEM = SYSTEM + """
 Use run_sql to check your query and its result before answering. If a query fails, read the error and
-fix it. Finish by calling submit_answer exactly once."""
+fix it. Always finish by calling submit_answer exactly once — never end with plain text.
+Every number in your final answer must appear verbatim in your run_sql results (do not round, reformat, or compute extra numbers in prose)."""
 
 
 def schema_summary(con) -> str:

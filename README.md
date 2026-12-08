@@ -1,39 +1,50 @@
-# Olist AI Analyst — Evaluated Text-to-SQL & RAG Assistant
+# Olist AI Analyst — Text-to-SQL with RAG, Guardrails and an Honest Evaluation
 
-![Status](https://img.shields.io/badge/Status-In%20Progress-yellow)
+![tests](https://github.com/veysellball/Olist-ai-analyst/actions/workflows/tests.yml/badge.svg)
 
-> **Can an LLM answer Olist's business questions correctly — and how would we know?**
+> **On 15 held-out business questions (`gpt-4o-mini`), the assistant returned the correct result 80% of the time (12/15, 95% CI 55%–93%) in Runs 1–2 and 73% (11/15) in Run 3, had a 0.0% false-answer rate on unanswerable `dev` questions, and could not execute a single destructive query across 13 red-team attempts.**
 
-An LLM-powered AI analyst for Olist e-commerce data that writes and executes **read-only DuckDB SQL** using **RAG-retrieved metric definitions** (Chroma + BM25 baseline), inside **strict guardrails** (SQL parsing, read-only DB, row limits, timeouts), and proves how often it is right with an **automated evaluation harness** (≥30 gold-SQL questions, numeric grounding checks, LLM-as-judge, and MLflow tracking).
+![Demo](reports/demo.gif)
 
----
+## Problem
+Business teams wait hours for an analyst to answer ad-hoc questions. An LLM can write SQL in seconds — but a confidently wrong number is worse than a slow right one. Can an assistant be accurate enough, honest enough about what it can't answer, and safe enough to hand over?
 
-## What This Project Does
+## Decision
+**Roll out in shadow mode only (not self-serve yet):** use the assistant for documented metric lookups and pre-joined (`order_facts`) queries with human review, while routing complex multi-table joins and ambiguous business questions to an analyst. → [`reports/evaluation_report.md`](reports/evaluation_report.md)
 
-1. **Metric-Grounded Text-to-SQL:** Retrieves business metric definitions and table schemas from `docs/` via RAG so the model uses the exact company definitions (e.g., *on-time delivery*, *Good Orders*) rather than guessing.
-2. **Guardrailed Execution:** Validates and executes generated SQL against a read-only DuckDB database with query parsing, row limits, and timeouts — preventing destructive or runaway queries.
-3. **Lightweight Agent Loop:** Runs a custom tool-use loop (`run query → read result or error → retry → submit`) built directly on the Anthropic SDK without heavy frameworks.
-4. **Rigorous Evaluation Harness:** Measures execution accuracy, numeric grounding, retrieval quality (`recall@k`, `MRR`), refusal behavior on unanswerable/causal questions, cost, and latency across repeated runs in MLflow.
-5. **Interactive UI:** A Streamlit app for asking business questions and inspecting the generated SQL, retrieved docs, and results.
-
----
-
-## Project Structure
-
+## How it works
 ```text
-Project7_AI_Analyst/
-├── data/               # Olist CSVs, DuckDB database, Chroma index (gitignored)
-├── docs/               # Knowledge base: table schemas, metric definitions, glossary
-├── evals/              # Evaluation dataset (questions, categories, gold SQL, splits)
-├── notebooks/          # Step-by-step build, retrieval, baseline, and failure analysis
-├── src/                # Core package (db, guardrails, knowledge, retrieval, agent, evaluate)
-├── tests/              # Pytest unit tests (no API key or raw data required)
-├── app/                # Streamlit UI
-└── reports/            # Eval plan, evaluation report, sample outputs
+question → retrieve metric definitions (Chroma / BM25 from docs/)
+         → LLM writes SQL (OpenAI / Gemini) → guardrails (sqlglot parse, read-only DB, no file access, row limit, timeout)
+         → DuckDB → result or error back to LLM (retry) → structured answer with SQL + assumptions
 ```
 
----
+## Evaluation
+
+| Config | Model | Exec. accuracy (`dev`) | Avg Cost / q |
+|---|---|---:|---:|
+| Schema only, one-shot (E0) | `gemini-3.5-flash-lite` | 64.3% (9/14) | \$0.000118 |
+| + full docs, one-shot (E1) | `gemini-3.5-flash-lite` | 57.1% (8/14) | \$0.001166 |
+| + RAG (BM25, k=4), one-shot (E2) | `gemini-3.5-flash-lite` | 50.0% (7/14) | \$0.000577 |
+| + RAG + agent loop (`v3`, raw tables) | `gpt-4o-mini` | 33.3% (5/15) | \$0.00129 |
+| + RAG + agent loop + `order_facts` (`v3-semantic`) | `gpt-4o-mini` | 40.0% (6/15) | \$0.00142 |
+
+**Held-out Test (`gpt-4o-mini`, 15 questions, 3 runs):** **80% (12/15, 95% CI 55%–93%)** in Runs 1–2, **73% (11/15, 95% CI 48%–89%)** in Run 3 · [`reports/evaluation_report.md`](reports/evaluation_report.md) · [`reports/test_set_results.md`](reports/test_set_results.md) · [`reports/redteam_results.md`](reports/redteam_results.md)
+
+## Quickstart
+
+```bash
+pip install -r requirements.txt
+streamlit run app/streamlit_app.py
+```
+
+Run unit tests (no API key required):
+```bash
+pytest
+```
 
 ## Tech Stack
+`Python` · `OpenAI` · `Google GenAI` · `DuckDB` · `sqlglot` · `ChromaDB` · `BM25` · `MLflow` · `Streamlit` · `pytest`
 
-`Python 3.12` · `Anthropic Claude API` · `DuckDB` · `ChromaDB` · `BM25` · `MLflow` · `Streamlit` · `pytest` · `GitHub Actions`
+## Data Attribution
+Uses the [Olist Brazilian E-Commerce Public Dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) (CC BY-NC-SA 4.0).

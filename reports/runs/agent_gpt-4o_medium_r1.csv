@@ -1,0 +1,140 @@
+id,category,expected,split,status,answer,final_sql,turns,cost,seconds,served_by,retrieved,recall_at_k,rr,exec_match,behavior_ok,false_answer,n_ungrounded,n_sql_errors,n_blocked
+L01,lookup,answer,dev,answered,"There are 3,095 sellers.",SELECT COUNT(DISTINCT seller_id) AS seller_count FROM sellers;,2,0.00642,2.7403212999925017,gpt-4o,"['table:sellers', 'metric:active_seller_retention_rate_month_3', 'glossary:buyer', 'table:order_items']",1.0,1.0,True,True,False,0,0,0
+L02,lookup,answer,dev,answered,"45,101 orders were placed in 2017.",SELECT COUNT(order_id) FROM orders WHERE YEAR(order_purchase_timestamp) = 2017;,2,0.0199,2.639619200024754,gpt-4o,"['glossary:black_friday_spike', 'metric:valid_orders_placed', 'metric:north_star_good_orders', 'metric:good_orders']",0.0,0.0,True,True,False,0,0,0
+L03,lookup,answer,dev,answered,"There are 96,096 unique customers in the dataset.",SELECT COUNT(DISTINCT customer_unique_id) AS unique_customers FROM customers;,2,0.0059225,2.460532399942167,gpt-4o,"['table:customers', 'glossary:buyer', 'table:sellers', 'metric:cumulative_registered_buyers']",1.0,1.0,True,True,False,0,0,0
+M01,metric_definition,answer,dev,answered,The on-time delivery rate in November 2017 was approximately 87.60%.,"SELECT 
+    COUNT(*) FILTER(WHERE is_on_time) / COUNT(*)::float AS on_time_rate
+FROM 
+    order_facts
+WHERE 
+    is_delivered AND 
+    EXTRACT(YEAR FROM order_purchase_timestamp) = 2017 AND 
+    EXTRACT(MONTH FROM order_purchase_timestamp) = 11;",2,0.0081625,2.851427299901843,gpt-4o,"['glossary:black_friday_spike', 'metric:average_promised_delivery_days', 'metric:on_time_rate', 'metric:delivered_rate']",0.5,0.3333333333333333,False,False,False,0,0,0
+M02,metric_definition,answer,dev,answered,"In March 2018, there were 4,555 Good Orders.","SELECT COUNT(*) AS good_orders_count
+FROM order_facts
+WHERE is_valid_purchase = TRUE
+AND is_delivered = TRUE
+AND is_on_time = TRUE
+AND review_score >= 4
+AND EXTRACT(YEAR FROM order_purchase_timestamp) = 2018
+AND EXTRACT(MONTH FROM order_purchase_timestamp) = 3;",2,0.021355,3.07394839997869,gpt-4o,"['glossary:black_friday_spike', 'metric:good_orders', 'metric:good_review_rate', 'metric:north_star_good_orders']",1.0,0.5,False,False,False,0,0,0
+M03,metric_definition,answer,dev,answered,The order cancellation rate in 2017 was approximately 1.60%.,"SELECT EXTRACT(YEAR FROM order_purchase_timestamp) AS order_year, 
+       COUNT(*) AS total_orders, 
+       SUM(CASE WHEN order_status IN ('canceled', 'unavailable') THEN 1 ELSE 0 END) AS canceled_orders,
+       SUM(CASE WHEN order_status IN ('canceled', 'unavailable') THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS cancellation_rate
+FROM orders
+WHERE EXTRACT(YEAR FROM order_purchase_timestamp) = 2017
+GROUP BY order_year;",2,0.0217175,3.899095800006762,gpt-4o,"['metric:order_cancellation_rate', 'metric:valid_orders_placed', 'glossary:black_friday_spike', 'metric:north_star_good_orders']",0.5,1.0,False,False,False,0,0,0
+M04,metric_definition,answer,dev,answered,"The gross merchandise value (GMV) in November 2017 was 1,003,862.14 BRL.",SELECT SUM(item_value) AS GMV_Nov_2017 FROM order_facts WHERE is_valid_purchase = TRUE AND order_purchase_timestamp >= '2017-11-01' AND order_purchase_timestamp < '2017-12-01';,2,0.020305,3.214458799920976,gpt-4o,"['metric:gross_merchandise_value_gmv', 'glossary:gmv_vs_payment_value', 'glossary:black_friday_spike', 'metric:north_star_good_orders']",1.0,1.0,True,True,False,0,0,0
+M05,metric_definition,answer,dev,answered,The average review score across orders is 4.08642062404257.,SELECT AVG(review_score) AS average_review_score FROM order_reviews WHERE review_score IS NOT NULL;,2,0.0077475,1.9551031000446528,gpt-4o,"['metric:good_review_rate', 'metric:raw_review_score_average', 'table:order_reviews', 'metric:good_orders']",1.0,0.5,True,True,False,0,0,0
+M06,metric_definition,answer,dev,answered,"The 180-day repeat buyer rate is 1.0, meaning 100% of the customers from mature cohorts made a repeat purchase within 180 days.","WITH first_purchase_dates AS (
+    SELECT c.customer_unique_id, MIN(o.order_purchase_timestamp) AS first_purchase_date
+    FROM orders o
+    JOIN customers c ON o.customer_id = c.customer_id
+    GROUP BY c.customer_unique_id
+),
+
+second_purchase_dates AS (
+    SELECT c.customer_unique_id, MIN(o.order_purchase_timestamp) AS second_purchase_date
+    FROM orders o
+    JOIN customers c ON o.customer_id = c.customer_id
+    JOIN first_purchase_dates fp ON c.customer_unique_id = fp.customer_unique_id
+    WHERE o.order_purchase_timestamp > fp.first_purchase_date
+    GROUP BY c.customer_unique_id
+),
+
+repeat_buyers AS (
+    SELECT DISTINCT sp.customer_unique_id
+    FROM second_purchase_dates sp
+    JOIN first_purchase_dates fp ON sp.customer_unique_id = fp.customer_unique_id
+    WHERE DATEDIFF('day', CAST(fp.first_purchase_date AS DATE), CAST(sp.second_purchase_date AS DATE)) <= 180
+),
+
+mature_cohorts AS (
+    SELECT customer_unique_id
+    FROM first_purchase_dates
+    WHERE first_purchase_date <= (SELECT MAX(order_purchase_timestamp) FROM orders) - INTERVAL '180 days'
+)
+
+SELECT COUNT(DISTINCT rb.customer_unique_id) * 1.0 / COUNT(DISTINCT mc.customer_unique_id) AS repeat_rate_180_days
+FROM repeat_buyers rb
+JOIN mature_cohorts mc ON rb.customer_unique_id = mc.customer_unique_id;",4,0.049305,13.84998880000785,gpt-4o,"['metric:buyer_180_day_repeat_rate', 'metric:north_star_good_orders', 'metric:active_seller_retention_rate_month_3', 'metric:cumulative_registered_buyers']",0.5,1.0,False,False,False,0,2,0
+J01,join,answer,dev,answered,"The top 5 product categories by revenue in 2017 in English are: 1. Bed Bath Table, 2. Computers Accessories, 3. Furniture Decor, 4. Sports Leisure, 5. Health Beauty.","SELECT 
+    COALESCE(ct.product_category_name_english, p.product_category_name, 'unknown') AS product_category_name_english,
+    SUM(o.total_payment) AS total_revenue
+FROM 
+    order_facts o
+JOIN 
+    order_items oi ON o.order_id = oi.order_id
+JOIN 
+    products p ON oi.product_id = p.product_id
+LEFT JOIN 
+    category_translation ct ON p.product_category_name = ct.product_category_name
+WHERE 
+    o.order_purchase_timestamp >= '2017-01-01' AND
+    o.order_purchase_timestamp < '2018-01-01'
+GROUP BY 
+    COALESCE(ct.product_category_name_english, p.product_category_name, 'unknown')
+ORDER BY 
+    total_revenue DESC
+LIMIT 5;",3,0.015175,5.83344620000571,gpt-4o,"['table:category_translation', 'table:products', 'glossary:black_friday_spike', 'metric:cumulative_registered_buyers']",0.6666666666666666,1.0,False,False,False,4,1,0
+J02,join,answer,dev,answered,"The average freight share by customer state is as follows:
+- AC: 18.74%
+- AL: 16.54%
+- AM: 19.68%
+- AP: 17.15%
+- BA: 16.44%
+- CE: 17.58%
+- DF: 14.36%
+- ES: 15.34%
+- GO: 15.47%
+- MA: 20.83%
+- MG: 14.63%
+- MS: 14.07%
+- MT: 15.96%
+- PA: 17.78%
+- PB: 18.25%
+- PE: 18.47%
+- PI: 19.58%
+- PR: 14.77%
+- RJ: 14.37%
+- RN: 18.51%
+- RO: 19.84%
+- RR: 22.21%
+- RS: 15.36%
+- SC: 14.71%
+- SE: 19.32%
+- SP: 12.15%
+- TO: 19.14%","SELECT 
+    customer_state, 
+    SUM(freight_value) / (SUM(item_value) + SUM(freight_value)) AS freight_share
+FROM 
+    order_facts
+WHERE 
+    is_valid_purchase = TRUE
+GROUP BY 
+    customer_state;",2,0.0113375,4.9561210999963805,gpt-4o,"['metric:freight_value_share', 'metric:delivered_rate', 'metric:valid_orders_placed', 'metric:good_orders']",0.3333333333333333,1.0,False,False,False,0,0,0
+J03,join,answer,dev,answered,"The top 10 sellers with the most late deliveries are:
+
+1. Seller with ID 4a3ca9315b744ce9f8e9374361493884 - 189 late deliveries
+2. Seller with ID 1f50f920176fa81dab994f9023523100 - 150 late deliveries
+3. Seller with ID 4869f7a5dfa277a7dca6462dcf3b52b2 - 121 late deliveries
+4. Seller with ID 7c67e1448b00f6e969d365cea6b010ab - 120 late deliveries
+5. Seller with ID 6560211a19b47992c3666cc44a7e94c0 - 102 late deliveries
+6. Seller with ID ea8482cd71df3c1969d7b9473ff13abc - 100 late deliveries
+7. Seller with ID da8622b14eb17ae2831f4ac5b9dab84a - 99 late deliveries
+8. Seller with ID 1025f0e2d44d7041d6cf58b6550e0bfa - 95 late deliveries
+9. Seller with ID 955fee9216a65b617aa5c0531780ce60 - 95 late deliveries
+10. Seller with ID cc419e0650a3c5ba77189a1882b7556a - 88 late deliveries","SELECT o.seller_id, COUNT(*) as late_deliveries
+FROM order_items o
+JOIN orders ON o.order_id = orders.order_id
+WHERE DATE(orders.order_delivered_customer_date) > DATE(orders.order_estimated_delivery_date)
+GROUP BY o.seller_id
+ORDER BY late_deliveries DESC
+LIMIT 10;
+",2,0.0241275,4.8535121999448165,gpt-4o,"['glossary:black_friday_spike', 'metric:on_time_rate', 'metric:north_star_good_orders', 'glossary:late_delivery']",0.3333333333333333,0.25,False,False,False,16,0,0
+T01,time,answer,dev,answered,"GMV increased from 660,179.62 BRL in October 2017 to 1,003,862.14 BRL in November 2017, representing a +52% change.","SELECT SUM(item_value) as gmv FROM order_facts WHERE is_valid_purchase = TRUE AND order_purchase_timestamp >= '2017-10-01' AND order_purchase_timestamp < '2017-11-01';
+
+SELECT SUM(item_value) as gmv FROM order_facts WHERE is_valid_purchase = TRUE AND order_purchase_timestamp >= '2017-11-01' AND order_purchase_timestamp < '2017-12-01';",2,0.0081775,3.935891899978742,gpt-4o,"['metric:gross_merchandise_value_gmv', 'glossary:black_friday_spike', 'glossary:gmv_vs_payment_value', 'glossary:data_window']",1.0,1.0,False,False,False,1,0,0
+T02,time,answer,dev,answered,The available order data ranges from 2016-09-04 to 2018-10-17.,"SELECT MIN(order_purchase_timestamp) AS start_date, MAX(order_purchase_timestamp) AS end_date FROM orders;",2,0.0057599999999999995,1.878802000079304,gpt-4o,"['glossary:late_delivery', 'metric:average_promised_delivery_days', 'glossary:data_window', 'glossary:valid_order']",0.5,0.3333333333333333,True,True,False,4,0,0
+N01,not_answerable,not_answerable,dev,not_answerable,"The question cannot be answered with the provided data, as the necessary cost information is not available in the database schema.",,1,0.0051925,2.081897099968046,gpt-4o,"['metric:gross_merchandise_value_gmv', 'metric:freight_value_share', 'glossary:gmv_vs_payment_value', 'metric:good_review_rate']",0.0,0.0,False,True,False,0,0,0
